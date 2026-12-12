@@ -6,7 +6,8 @@ import os
 import subprocess
 import sys
 
-from voice_agent.cli import count_todos
+from voice_agent.cli import count_todos, ping_provider
+from voice_agent.config import load_config
 
 from .conftest import ROOT
 
@@ -40,3 +41,45 @@ def test_cli_output_survives_non_utf8_console(tmp_path):
     )
     assert b"UnicodeEncodeError" not in proc.stderr, proc.stderr.decode("utf-8", "replace")
     assert proc.returncode == 0
+
+
+def test_ping_provider_gemini_handles_responses(base_env, monkeypatch):
+    import httpx
+
+    cfg = load_config(
+        {**base_env, "PIPELINE_MODE": "gemini-live", "GEMINI_API_KEY": "gm-test-key"}
+    )
+    seen: list[tuple[str, dict[str, str]]] = []
+    statuses = [200, 401, 429]
+
+    class FakeResp:
+        def __init__(self, status_code: int):
+            self.status_code = status_code
+
+    def fake_get(url, headers=None, timeout=None):
+        seen.append((url, headers))
+        return FakeResp(statuses.pop(0))
+
+    monkeypatch.setattr(httpx, "get", fake_get)
+
+    ok, detail = ping_provider(cfg, "gemini")
+    assert ok is True and "hợp lệ" in detail
+
+    ok, detail = ping_provider(cfg, "gemini")
+    assert ok is False and "401" in detail
+
+    ok, detail = ping_provider(cfg, "gemini")
+    assert ok is False and "429" in detail
+
+    def fake_connect_error(url, headers=None, timeout=None):
+        seen.append((url, headers))
+        raise httpx.ConnectError("offline")
+
+    monkeypatch.setattr(httpx, "get", fake_connect_error)
+    ok, detail = ping_provider(cfg, "gemini")
+    assert ok is False and "ConnectError" in detail
+
+    assert seen
+    for url, headers in seen:
+        assert url == "https://generativelanguage.googleapis.com/v1beta/models"
+        assert headers == {"x-goog-api-key": "gm-test-key"}

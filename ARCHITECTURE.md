@@ -14,26 +14,31 @@ không ghi API key. `voice-agent submission-check` fail nếu còn chữ `TODO`.
 
 ### Sơ đồ luồng xử lý (Bài nâng cao E — Gemini Live Speech-to-Speech)
 
-Nhóm lựa chọn phương án **Bài nâng cao E** sử dụng mô hình Speech-to-Speech (`GeminiLiveLLMService` qua WebRTC) với duy nhất Gemini API key, đồng thời giữ nguyên nhánh pipeline cascade (`STT -> LLM -> TTS`) trong `src/voice_agent/bot.py` và `src/voice_agent/services.py` để bảo toàn các unit test và CI hiện có.
+Nhóm lựa chọn phương án **Bài nâng cao E** với chế độ `PIPELINE_MODE=gemini-live` sử dụng `GeminiLiveLLMService` (Speech-to-Speech) chỉ cần duy nhất `GEMINI_API_KEY`, đồng thời giữ nguyên nhánh mặc định `PIPELINE_MODE=cascade` (`STT -> LLM -> TTS`) trong `src/voice_agent/bot.py` và `src/voice_agent/services.py` để bảo toàn unit test và CI hiện có.
 
 ```mermaid
 flowchart LR
-    MIC(["🎙️ Sinh viên nói"]) --> WEBRTC_IN["WebRTC Input"]
-    WEBRTC_IN --> VAD["Silero VAD / User Aggregator<br/>turn-taking & barge-in"]
-    VAD --> GLIVE["GeminiLiveLLMService<br/>(Speech-to-Speech)"]
+    MIC(["🎙️ Sinh viên nói"]) --> TIN["transport.input() (WebRTC)"]
+    TIN --> UAGG["user_aggregator<br/>Silero VAD local (server VAD tắt)"]
+    UAGG --> GLIVE["GeminiLiveLLMService<br/>Speech-to-Speech"]
     GLIVE <-->|"tool: search_knowledge"| KB[("📚 knowledge/faq.md<br/>18 mục quy chế học vụ")]
-    GLIVE --> WEBRTC_OUT["WebRTC Output"]
-    WEBRTC_OUT --> SPK(["🔊 Sinh viên nghe"])
-    VAD -.->|"user turn"| LOG[("📝 logs/transcript-*.jsonl")]
-    GLIVE -.->|"assistant turn"| LOG
+    GLIVE --> TOUT["transport.output() (WebRTC)"]
+    TOUT --> SPK(["🔊 Sinh viên nghe"])
+    GLIVE -.->|"chỉ báo nối tiếp"| AAGG["assistant_aggregator"]
+    UAGG -.->|"on_user_turn_message_added"| LOG[("📝 logs/transcript-*.jsonl")]
+    AAGG -.->|"on_assistant_turn_stopped"| LOG
 
     classDef io fill:#e3f2fd,stroke:#1e88e5,color:#0d47a1
     classDef ai fill:#ede7f6,stroke:#5e35b1,color:#311b92
     classDef data fill:#fff8e1,stroke:#f9a825,color:#5d4037
-    class MIC,SPK,WEBRTC_IN,WEBRTC_OUT io
-    class VAD,GLIVE ai
+    class MIC,SPK,TIN,TOUT io
+    class UAGG,GLIVE,AAGG ai
     class KB,LOG data
 ```
+
+- **Thứ tự pipeline trong `src/voice_agent/bot.py` (`PIPELINE_MODE=gemini-live`):** `transport.input() -> user_aggregator -> llm (GeminiLiveLLMService) -> transport.output() -> assistant_aggregator`.
+- **Turn-taking (`src/voice_agent/services.py`, `build_gemini_live`):** Tắt VAD phía server của Gemini (`GeminiVADParams(disabled=True)`) để Silero VAD chạy local (`VAD_STOP_SECS`, `VAD_CONFIDENCE`) và `ALLOW_INTERRUPTIONS` tiếp tục điều khiển ngắt lượt, phục vụ tuning CP4 nhất quán.
+- **Điều chỉnh cho chế độ realtime (`src/voice_agent/bot.py`):** Lời chào khi client sẵn sàng kích hoạt qua `LLMRunFrame` (không đi qua `TTSSpeakFrame` vì không có bước TTS tách riêng); ghi transcript phía người dùng dùng sự kiện `on_user_turn_message_added` thay cho `on_user_turn_stopped` (vì Pipecat realtime phát `content=None` ở `on_user_turn_stopped`).
 
 ### So sánh kiến trúc: Gemini Live (Speech-to-Speech) vs Pipeline Cascade (Bài nâng cao E)
 
@@ -53,8 +58,8 @@ flowchart LR
 
 | Thành phần | Provider / model | Tham số chính | Lý do chọn |
 | --- | --- | --- | --- |
-| Gemini Live (Speech-to-Speech) | TODO | TODO | TODO |
-| VAD / turn-taking | Silero VAD (`build_vad`) | TODO | TODO |
+| Gemini Live (Speech-to-Speech) | Google `GeminiLiveLLMService` (`PIPELINE_MODE=gemini-live`, mặc định `models/gemini-3.8-live`) | `language=vi-VN`, `GeminiVADParams(disabled=True)`, fallback voice `Charon`; cấu hình chốt: TODO | TODO |
+| VAD / turn-taking | Silero VAD local (`build_vad`, tắt server VAD của Gemini) | TODO (`VAD_STOP_SECS`, `VAD_CONFIDENCE`, `ALLOW_INTERRUPTIONS`) | TODO |
 | Knowledge base | `knowledge/faq.md` (18 mục quy chế học vụ) | `KB_TOP_K=3`, `KB_MIN_SCORE=0.2` | Câu trả lời 2–3 câu tiếng Việt rõ ràng, không markdown; đạt 100% (`22/22`) trên `voice-agent eval` offline |
 | Cascade dự phòng (nhánh nền) | OpenAI / Anthropic / Deepgram / Cartesia (`src/voice_agent/services.py`) | Giữ nguyên cấu hình tương thích `config.py` | Bảo toàn unit test hiện có và giữ CI xanh song song với nhánh Bài E |
 
@@ -85,9 +90,9 @@ flowchart TD
   - `KnowledgeBase.search` chuẩn hóa chữ thường, thay `đ` thành `d`, bỏ dấu tiếng Việt, lọc `STOPWORDS`, so khớp unigram và bigram âm tiết theo trọng số IDF (`QUESTION_WEIGHT = 1.0`, `ANSWER_WEIGHT = 0.6`).
   - Khi câu truy vấn rỗng hoặc không có mục nào đạt ngưỡng `score >= KB_MIN_SCORE` (mặc định `0.2`), `search_knowledge` trả về `{"found": False, "results": []}` (không trả về nội dung để LLM suy diễn), và prompt bắt buộc trả lời theo câu mẫu `"Xin lỗi, mình chưa có thông tin này trong tài liệu."` kèm gợi ý chủ đề khác.
 - **An toàn secret và dữ liệu log (`src/voice_agent/config.py`, `transcript.py`, `.gitignore`):**
-  - File `.env` và `logs/*` bị chặn bởi `.gitignore` và được kiểm tra tự động qua `tests/test_release_safety.py` cùng `voice-agent submission-check`.
-  - Trường `api_keys` trong `AgentConfig` dùng `repr=False`, và `mask_secret` che giá trị key khi in `cfg.summary()`.
-  - `TranscriptLogger` chỉ ghi bản text từng lượt (`role`, `text`, các cờ như `interrupted`, `greeting`) vào `logs/transcript-<session>.jsonl`; không lưu file ghi âm, không ghi API key, và các trích đoạn đưa vào tài liệu báo cáo phải xóa thông tin cá nhân nếu có.
+  - File `.env` và `logs/*` bị chặn bởi `.gitignore` và được kiểm tra tự động qua `tests/test_release_safety.py` (bao gồm nhận diện mẫu `GEMINI_API_KEY` dạng `AIza...` cùng các key OpenAI/Anthropic/Deepgram) và `voice-agent submission-check`.
+  - Trường `api_keys` trong `AgentConfig` dùng `repr=False`, và `mask_secret` che giá trị `GEMINI_API_KEY` (cũng như các provider key khác) khi in `cfg.summary()`.
+  - `TranscriptLogger` chỉ ghi bản text từng lượt (`role`, `text`, các cờ như `interrupted`, `greeting`) qua `on_user_turn_message_added` (chế độ `gemini-live`) hoặc `on_user_turn_stopped` (chế độ `cascade`) cùng `on_assistant_turn_stopped` vào `logs/transcript-<session>.jsonl`; không lưu file ghi âm, không ghi API key, và các trích đoạn đưa vào tài liệu báo cáo phải xóa thông tin cá nhân nếu có.
 
 ## 4. Thí nghiệm tuning
 
@@ -110,7 +115,7 @@ Kết luận cấu hình chốt và trade-off: TODO
 | Câu hỏi ngoài tài liệu | `search_knowledge` trả về `found=false`; bot từ chối lịch sự bằng câu mẫu chuẩn và gợi ý chủ đề quy chế học vụ khác hoặc liên hệ Phòng Đào tạo / Phòng Công tác Sinh viên | Offline eval: đã kiểm tra 4/4 câu ngoài phạm vi; giọng nói live: TODO |
 | STT nghe sai / câu mơ hồ | Không đoán mò; hỏi lại một câu ngắn để người dùng xác nhận hoặc nói rõ lại ý cần tra cứu | TODO |
 | Người dùng ngắt lời (barge-in) | Khi `ALLOW_INTERRUPTIONS=true`, bot dừng phát âm thanh ngay và lắng nghe lượt nói mới; khi `false`, áp dụng `AlwaysUserMuteStrategy` trong `src/voice_agent/bot.py` | TODO |
-| Provider lỗi 401/429/timeout | `voice-agent check --online` kiểm tra API key trước khi chạy và báo lỗi HTTP rõ ràng (`key bị từ chối`, `hết quota`, `không kết nối được`) | TODO |
+| Provider lỗi 401/429/timeout | `voice-agent check --online` kiểm tra API key trước khi chạy (bao gồm provider `gemini` qua `generativelanguage.googleapis.com/v1beta/models` với header `x-goog-api-key`) và báo lỗi HTTP rõ ràng (`key bị từ chối`, `hết quota`, `không kết nối được`) | Offline unit test (`tests/test_cli_robustness.py`): đã kiểm tra đủ 200/401/429/ConnectError; kiểm tra live online: TODO |
 | Người dùng im lặng lâu | `SileroVADAnalyzer` giữ trạng thái chờ cho tới khi phát hiện giọng nói đủ `VAD_CONFIDENCE` và im lặng đủ `VAD_STOP_SECS`, không tự ý phát biểu | TODO |
 
 ## 6. Reproducibility

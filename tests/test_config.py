@@ -74,3 +74,73 @@ def test_summary_never_leaks_api_key(base_env):
     rendered = repr(cfg) + str(cfg.summary())
     assert base_env["OPENAI_API_KEY"] not in rendered
     assert mask_secret("sk-replace_me") == "<chưa đặt>"
+
+
+def test_gemini_live_only_needs_gemini_key(base_env):
+    env = {
+        **base_env,
+        "PIPELINE_MODE": "gemini-live",
+        "GEMINI_API_KEY": "gm-test-not-a-real-key",
+        "OPENAI_API_KEY": "sk-replace_me",
+    }
+    cfg = load_config(env)
+    cfg.validate()
+    assert cfg.pipeline_mode == "gemini-live"
+    assert cfg.required_providers() == {"gemini"}
+    assert cfg.model_for("llm") == "models/gemini-3.8-live"
+
+
+def test_gemini_live_respects_explicit_llm_model(base_env):
+    env = {
+        **base_env,
+        "PIPELINE_MODE": "gemini-live",
+        "GEMINI_API_KEY": "gm-test-not-a-real-key",
+        "LLM_MODEL": "models/gemini-2.5-flash-native-audio-preview",
+    }
+    cfg = load_config(env)
+    assert cfg.model_for("llm") == "models/gemini-2.5-flash-native-audio-preview"
+
+
+@pytest.mark.parametrize("bad_key", ["", "replace_me", "sk-replace_me"])
+def test_gemini_live_missing_or_placeholder_key_rejected(base_env, bad_key):
+    env = {**base_env, "PIPELINE_MODE": "gemini-live", "GEMINI_API_KEY": bad_key}
+    with pytest.raises(ConfigError, match="GEMINI_API_KEY"):
+        load_config(env).validate()
+
+
+def test_invalid_pipeline_mode_rejected(base_env):
+    with pytest.raises(ConfigError, match="PIPELINE_MODE"):
+        load_config({**base_env, "PIPELINE_MODE": "realtime"}).validate()
+
+
+def test_gemini_live_skips_cascade_provider_checks(base_env):
+    env = {
+        **base_env,
+        "PIPELINE_MODE": "gemini-live",
+        "GEMINI_API_KEY": "gm-test-not-a-real-key",
+        "OPENAI_API_KEY": "",
+        "TTS_PROVIDER": "cartesia",
+        "TTS_VOICE": "Charon",
+    }
+    cfg = load_config(env)
+    cfg.validate()
+
+
+def test_gemini_live_summary_masks_key_and_omits_cascade_fields(base_env):
+    env = {
+        **base_env,
+        "PIPELINE_MODE": "gemini-live",
+        "GEMINI_API_KEY": "gm-test-not-a-real-key",
+        "OPENAI_API_KEY": "",
+        "TTS_VOICE": "",
+    }
+    cfg = load_config(env)
+    summary = cfg.summary()
+    rendered = repr(cfg) + str(summary)
+    assert summary["pipeline"] == "gemini-live"
+    assert "Charon" in summary["live"]
+    assert "GEMINI_API_KEY" in summary
+    assert env["GEMINI_API_KEY"] not in rendered
+    assert "stt" not in summary
+    assert "tts" not in summary
+    assert "OPENAI_API_KEY" not in summary
