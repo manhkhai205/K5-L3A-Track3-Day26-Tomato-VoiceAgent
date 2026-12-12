@@ -58,8 +58,8 @@ flowchart LR
 
 | Thành phần | Provider / model | Tham số chính | Lý do chọn |
 | --- | --- | --- | --- |
-| Gemini Live (Speech-to-Speech) | Google `GeminiLiveLLMService` (`PIPELINE_MODE=gemini-live`, mặc định `models/gemini-3.8-live`) | `language=vi-VN`, `GeminiVADParams(disabled=True)`, fallback voice `Charon`; cấu hình chốt: TODO | TODO |
-| VAD / turn-taking | Silero VAD local (`build_vad`, tắt server VAD của Gemini) | TODO (`VAD_STOP_SECS`, `VAD_CONFIDENCE`, `ALLOW_INTERRUPTIONS`) | TODO |
+| Gemini Live (Speech-to-Speech) | Google `GeminiLiveLLMService` (`PIPELINE_MODE=gemini-live`, model `models/gemini-3.8-live`) | `language=vi-VN`, `GeminiVADParams(disabled=True)`, `TTS_VOICE=Charon`, `LLM_TEMPERATURE=0.3`, `LLM_MAX_TOKENS=300` | Chạy trọn vẹn nghe-hiểu-nói chỉ với `GEMINI_API_KEY`, phản hồi tiếng Việt tự nhiên và gọi được `search_knowledge` |
+| VAD / turn-taking | Silero VAD local (`build_vad`, tắt server VAD của Gemini) | `VAD_STOP_SECS=0.6`, `VAD_CONFIDENCE=0.7`, `ALLOW_INTERRUPTIONS=true` | Giảm nhạy tạp âm cuối câu so với mặc định `0.2s`, đồng thời vẫn giữ ngắt lời (barge-in) mượt |
 | Knowledge base | `knowledge/faq.md` (18 mục quy chế học vụ) | `KB_TOP_K=3`, `KB_MIN_SCORE=0.2` | Câu trả lời 2–3 câu tiếng Việt rõ ràng, không markdown; đạt 100% (`22/22`) trên `voice-agent eval` offline |
 | Cascade dự phòng (nhánh nền) | OpenAI / Anthropic / Deepgram / Cartesia (`src/voice_agent/services.py`) | Giữ nguyên cấu hình tương thích `config.py` | Bảo toàn unit test hiện có và giữ CI xanh song song với nhánh Bài E |
 
@@ -96,28 +96,37 @@ flowchart TD
 
 ## 4. Thí nghiệm tuning
 
-Đo latency = từ lúc ngừng nói đến lúc nghe tiếng đầu tiên của bot (bấm giờ hoặc đọc TTFB
-trong log). Mỗi cấu hình Gemini Live hỏi cùng ≥ 5 câu.
+Đo từ các phiên chạy thực tế trong `logs/transcript-*.jsonl`. Lưu ý: `ts` trong JSONL ghi thời điểm flush user message (lúc bot bắt đầu phản hồi ở realtime mode) và thời điểm kết thúc lượt nói của bot, nên giá trị `Δts` dưới đây là **thời gian hoàn tất một lượt trả lời** (không phải TTFB terminal, do log terminal không lưu ra file). Mỗi cấu hình hỏi cùng 5 câu (4 câu quy chế học vụ + 1 câu giá vàng ngoài phạm vi).
 
-| # | Thay đổi so với baseline | Latency TB (s) | Số lần bị cắt lời | Đúng / tổng | Nhận xét |
+| # | Thay đổi so với baseline | Thời gian lượt TB `Δts` (s) | Số lần bị cắt lời | Đúng / tổng | Nhận xét |
 | --- | --- | ---: | ---: | ---: | --- |
-| 0 | Baseline Gemini Live | TODO | TODO | TODO | TODO |
-| 1 | Điều chỉnh `VAD_STOP_SECS` (`0.2` / `0.6` / `1.0`) | TODO | TODO | TODO | TODO |
-| 2 | Điều chỉnh giọng đọc / `LLM_TEMPERATURE` / `KB_MIN_SCORE` | TODO | TODO | TODO | TODO |
-| 3 | Kiểm tra `ALLOW_INTERRUPTIONS` / cấu hình chốt | TODO | TODO | TODO | TODO |
+| 0 | Baseline Gemini Live (`VAD_STOP_SECS=0.2`, `LLM_TEMPERATURE=0.3`, `ALLOW_INTERRUPTIONS=true`) · phiên `9abf96b3` | 4.41 (5 câu chính) | 0 | 5 / 5 | Trả lời đúng 5/5 (có 1 lỗi STT `"Mỗi kỳ... tín chỉ"` → `"Mobi... tỉnh chỉ"` nhưng vẫn trả lời đúng), cuối phiên nhặt thêm 1 tạp âm `"la batterie"` do `0.2s` quá nhạy |
+| 1 | `VAD_STOP_SECS=0.6` · phiên `5ad16685` | 4.50 | 0 | 5 / 5 | Sạch tạp âm cuối phiên, 5/5 câu đúng/từ chối chuẩn, vẫn giữ barge-in tự nhiên |
+| 2 | `VAD_STOP_SECS=1.0`, `LLM_TEMPERATURE=0.1` · phiên `cfd2d0b7` | 4.68 (5 câu chính) | 1 | 5 / 5 | Đầu phiên bị tạp âm/echo kích hoạt cắt lời lúc chào (`interrupted=true`), chờ lượt lâu hơn ở vài câu |
+| 3 | `VAD_STOP_SECS=0.6`, `ALLOW_INTERRUPTIONS=false` · phiên `1f984ef1` | 5.36 | 0 | 5 / 5 | Rất ổn định trước tiếng ồn nhưng người dùng không thể nói chen ngang khi bot đang đọc |
 
-Kết luận cấu hình chốt và trade-off: TODO
+**Kết luận cấu hình chốt và trade-off:** Chọn **Cấu hình 1** (`VAD_STOP_SECS=0.6`, `LLM_TEMPERATURE=0.3`, `ALLOW_INTERRUPTIONS=true`, `TTS_VOICE=Charon`, `models/gemini-3.8-live`). Tăng `VAD_STOP_SECS` từ `0.2s` lên `0.6s` loại bỏ được kích hoạt giả từ tạp âm ngắn mà gần như không làm tăng thời gian phản hồi, trong khi giữ `ALLOW_INTERRUPTIONS=true` bảo toàn khả năng ngắt lời bắt buộc của voice agent (khác với `false` ở Cấu hình 3).
 
 ## 5. Failure policy
 
 | Tình huống | Hành vi mong muốn | Đã kiểm tra? |
 | --- | --- | --- |
-| Câu hỏi ngoài tài liệu | `search_knowledge` trả về `found=false`; bot từ chối lịch sự bằng câu mẫu chuẩn và gợi ý chủ đề quy chế học vụ khác hoặc liên hệ Phòng Đào tạo / Phòng Công tác Sinh viên | Offline eval: đã kiểm tra 4/4 câu ngoài phạm vi; giọng nói live: TODO |
-| STT nghe sai / câu mơ hồ | Không đoán mò; hỏi lại một câu ngắn để người dùng xác nhận hoặc nói rõ lại ý cần tra cứu | TODO |
-| Người dùng ngắt lời (barge-in) | Khi `ALLOW_INTERRUPTIONS=true`, bot dừng phát âm thanh ngay và lắng nghe lượt nói mới; khi `false`, áp dụng `AlwaysUserMuteStrategy` trong `src/voice_agent/bot.py` | TODO |
-| Provider lỗi 401/429/timeout | `voice-agent check --online` kiểm tra API key trước khi chạy (bao gồm provider `gemini` qua `generativelanguage.googleapis.com/v1beta/models` với header `x-goog-api-key`) và báo lỗi HTTP rõ ràng (`key bị từ chối`, `hết quota`, `không kết nối được`) | Offline unit test (`tests/test_cli_robustness.py`): đã kiểm tra đủ 200/401/429/ConnectError; kiểm tra live online: TODO |
-| Người dùng im lặng lâu | `SileroVADAnalyzer` giữ trạng thái chờ cho tới khi phát hiện giọng nói đủ `VAD_CONFIDENCE` và im lặng đủ `VAD_STOP_SECS`, không tự ý phát biểu | TODO |
+| Câu hỏi ngoài tài liệu | `search_knowledge` trả về `found=false`; bot từ chối lịch sự bằng câu mẫu chuẩn và gợi ý chủ đề quy chế học vụ khác hoặc liên hệ Phòng Đào tạo / Phòng Công tác Sinh viên | Offline eval: đã kiểm tra 4/4; giọng nói live: đã kiểm tra ở các phiên `9abf96b3`, `5ad16685`, `cfd2d0b7`, `1f984ef1` (giá vàng) và `9576f074` (bóng đá, ký túc xá) — từ chối đúng 100% |
+| STT nghe sai / câu mơ hồ | Không đoán mò; hỏi lại một câu ngắn để người dùng xác nhận hoặc nói rõ lại ý cần tra cứu | Đã quan sát ở phiên live: câu ngắn mơ hồ (`"Anh ơi."` ở `8f83b865`) bot hỏi lại ngắn gọn; lỗi nghe nhầm âm tiết nhẹ (`"tốn"` → `"tối thiểu"`, `"khuyến khích"` → `"Quy tắc"`) vẫn tra đúng nhờ giữ ngữ cảnh và so khớp từ khóa |
+| Người dùng ngắt lời (barge-in) | Khi `ALLOW_INTERRUPTIONS=true`, bot dừng phát âm thanh ngay và lắng nghe lượt nói mới; khi `false`, áp dụng `AlwaysUserMuteStrategy` trong `src/voice_agent/bot.py` | Đã kiểm tra `ALLOW_INTERRUPTIONS=true` (dừng ngay khi có tín hiệu nói chen, ghi nhận `"interrupted": true` trong `8f83b865` và `cfd2d0b7`) và `ALLOW_INTERRUPTIONS=false` ở phiên `1f984ef1` (0 lần ngắt) |
+| Provider lỗi 401/429/timeout | `voice-agent check --online` kiểm tra API key trước khi chạy (bao gồm provider `gemini` qua `generativelanguage.googleapis.com/v1beta/models` với header `x-goog-api-key`) và báo lỗi HTTP rõ ràng (`key bị từ chối`, `hết quota`, `không kết nối được`) | Offline unit test (`tests/test_cli_robustness.py`): đã kiểm tra 200/401/429/ConnectError; kiểm tra live online: đã chạy `voice-agent check --online` trả `✓ gemini: key hợp lệ` |
+| Người dùng im lặng lâu | `SileroVADAnalyzer` giữ trạng thái chờ cho tới khi phát hiện giọng nói đủ `VAD_CONFIDENCE` và im lặng đủ `VAD_STOP_SECS`, không tự ý phát biểu | Đã kiểm tra trong phiên `9576f074` (khoảng nghỉ ~28 giây từ lúc chào đến câu hỏi đầu tiên, bot không tự phát ngôn ngoài lượt) |
 
 ## 6. Reproducibility
 
-TODO: phiên bản Python, `pipecat-ai`, model Gemini Live, lệnh chạy, cấu hình `.env` chốt và phần cứng/mạng khi đo latency.
+- **Môi trường đã đo:** Windows PowerShell, Python `3.12.16` (`.venv`), `pipecat-ai==1.18.0`, `google-genai==3.9.0`.
+- **Model & tham số chốt:** `PIPELINE_MODE=gemini-live`, `LLM_MODEL=models/gemini-3.8-live`, `TTS_VOICE=Charon`, `AGENT_LANGUAGE=vi`, `LLM_TEMPERATURE=0.3`, `LLM_MAX_TOKENS=300`, `KB_TOP_K=3`, `KB_MIN_SCORE=0.2`, `VAD_STOP_SECS=0.6`, `VAD_CONFIDENCE=0.7`, `ALLOW_INTERRUPTIONS=true`.
+- **Lệnh cài đặt và chạy lại:**
+  ```powershell
+  uv pip install -e ".[dev]" --python .\.venv\Scripts\python.exe
+  .\.venv\Scripts\Activate.ps1
+  voice-agent check --online
+  voice-agent eval
+  voice-agent run   # mở http://localhost:7860/client
+  ```
+- **Lưu ý thực nghiệm:** Chạy WebRTC cục bộ trên `localhost:7860/client` với micro/tai nghe trong phòng yên tĩnh; 5 phiên log thực nghiệm được lưu cục bộ tại `logs/transcript-{9abf96b3,5ad16685,cfd2d0b7,1f984ef1,9576f074}.jsonl` (không commit lên Git theo `.gitignore`).
