@@ -24,6 +24,11 @@ Mỗi thành viên tự cập nhật lại danh sách commit / file chính và �
 
 ## VuDucAnh-2A202603573
 
-- Phần việc đã làm: Xây dựng Knowledge Base ≥ 15 mục cho domain Hỗ trợ sinh viên / Quy chế học vụ (`knowledge/faq.md`), tạo bộ đánh giá ≥ 15 câu gồm ≥ 3 câu ngoài phạm vi đạt retrieval ≥ 80% (`eval/questions.json`), viết unit tests offline cho cấu hình/pipeline Gemini Live (`tests/`), hoàn thiện nội dung kiến trúc & phân tích lỗi (`ARCHITECTURE.md`, `docs/EVALUATION.md`).
-- Commit / file chính: (điền mã commit và danh sách file đã sửa sau khi hoàn thành)
-- Điều học được: (tự điền sau khi hoàn thành lab)
+- Phần việc đã làm:
+  - Đã hoàn thành Knowledge Base **18 mục** cho domain *Hỗ trợ sinh viên / Quy chế học vụ* với câu trả lời thuần tiếng Việt, không markdown, dễ đọc TTS (`knowledge/faq.md`).
+  - Đã hoàn thành bộ đánh giá **22 câu** gồm 18 câu trong phạm vi (văn nói, đồng nghĩa, không dấu) và 4 câu ngoài phạm vi (`"expect": null`), đạt `Retrieval accuracy: 100% (22/22)` khi chạy `voice-agent eval` (`eval/questions.json`).
+  - Đã hoàn thiện `ARCHITECTURE.md` phần Mục 1 (System overview, sơ đồ pipeline Gemini Live Speech-to-Speech và bảng so sánh Bài nâng cao E vs cascade), Mục 3 (Grounding & an toàn) và Mục 5 (Failure policy); chuẩn bị sẵn Mục 2 & Mục 4 cho phần đo thực nghiệm.
+  - Đã điền kết quả offline thật vào Mục 1 của `docs/EVALUATION.md` (`Retrieval accuracy: 100% (22/22)`) và dựng sẵn khung Mục 2–4 (22 câu hỏi và cấu trúc phân tích lỗi / đối chiếu Bài E).
+  - Đang chờ đồng bộ với Khải: (1) pull code tích hợp Gemini Live (Mốc đồng bộ 1) để viết unit tests offline trong `tests/`, và (2) nhận `logs/transcript-*.jsonl` từ phiên test giọng nói CP5 để điền kết quả thực tế và phân tích 3 lỗi tiêu biểu vào `docs/EVALUATION.md`.
+- Commit / file chính: `knowledge/faq.md`, `eval/questions.json`, `ARCHITECTURE.md`, `docs/EVALUATION.md`, `TEAM.md` (điền mã commit sau khi commit và push)
+- Điều học được: Cách thiết kế Knowledge Base tối ưu cho TTS tiếng Việt và cơ chế so khớp unigram/bigram có IDF không dấu, đồng thời tách biệt rạch ròi giữa kiểm thử retrieval offline và đánh giá giọng nói end-to-end trung thực theo số liệu đo thật.
